@@ -1,0 +1,13 @@
+# GLOBAL RULES
+
+alwaysApply: true
+
+Always load all rules from this directory.
+
+Follow:
+- angular-base.mdc
+- angular-nx.mdc
+- angular-mfe.mdc
+- modern-css-design.mdc
+- angular-tailwind.mdc
+- angular-state.mdc

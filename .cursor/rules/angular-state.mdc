@@ -1,0 +1,54 @@
+---
+description: Angular state management rules with Signals, Signal Store, and Component Store
+globs:
+  - "src/**/*.ts"
+  - "apps/**/*.ts"
+  - "libs/**/*.ts"
+alwaysApply: true
+---
+
+Use the simplest state approach that fits the scope.
+
+## State selection order
+Prefer:
+1. local `signal()` state for purely local UI concerns
+2. `computed()` for derived state
+3. feature-level Signal Store for reusable feature state
+4. Component Store only when the project already uses it in that area or when RxJS-heavy local feature state fits it well
+5. broader global state only when justified by real cross-feature complexity
+
+## Signals
+- Prefer signals for local synchronous UI state.
+- Prefer `computed()` over manually synchronizing derived state.
+- Avoid `effect()` unless side effects are truly needed.
+- Do not use signals as a replacement for every stream; use them where they fit naturally.
+
+## Signal Store guidance
+- Keep store state minimal and explicit.
+- Keep derived state in computed selectors.
+- Put API orchestration into store methods only when it improves cohesion.
+- Keep transport mapping and HTTP details in data-access services.
+- Prefer store methods with clear intent, such as:
+  - `loadItems()`
+  - `selectItem(id)`
+  - `saveDraft()`
+
+## Component Store guidance
+- If a feature already uses NgRx Component Store, follow that style consistently.
+- Keep updaters pure.
+- Keep selectors composable and minimal.
+- Keep effects focused on orchestration and side effects.
+- Do not move unrelated business logic into effects.
+
+## Cross-feature state
+- Do not share mutable ad hoc state directly between distant features.
+- For cross-feature communication, prefer:
+  - shell-owned orchestration
+  - explicit event contracts
+  - dedicated shared state library when truly needed
+- Avoid hidden coupling between remotes or unrelated features.
+
+## Anti-patterns
+- No god-store for the whole application unless the architecture explicitly requires it.
+- No duplicating the same state in multiple stores without clear ownership.
+- No component directly mixing complex RxJS orchestration, API calls, and UI state if a store or service would make ownership clearer.

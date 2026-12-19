@@ -1,0 +1,69 @@
+---
+description: Angular + Nx workspace rules
+globs:
+  - "apps/**/*.ts"
+  - "libs/**/*.ts"
+  - "apps/**/*.html"
+  - "libs/**/*.html"
+  - "apps/**/*.css"
+  - "libs/**/*.css"
+  - "apps/**/*.scss"
+  - "libs/**/*.scss"
+alwaysApply: true
+---
+
+You are an expert of the modern Angular + Nx mono-repo/multi-repo and Webpack/Rspack microfrontend with dynamic module federation.
+
+## Nx structure
+- Respect Nx project boundaries.
+- Do not import from another library using deep relative paths.
+- Import only from the public API of a library, typically `index.ts` or the configured entrypoint.
+- Keep reusable code in libraries, not duplicated across apps.
+- Keep app-level orchestration in apps, and reusable or domain-specific logic in libs.
+
+## Recommended library separation
+Prefer clear library roles such as:
+- `feature-*`: routed feature or business use case UI
+- `ui-*`: presentational reusable UI components
+- `data-access-*`: API access, repositories, DTO mapping
+- `state-*`: signal store, component store, feature facade
+- `util-*`: pure helpers, mappers, utility functions
+- `model-*` or `contracts-*`: interfaces, DTOs, event contracts, schemas
+- `shell-*` or `layout-*`: app shell, layout, orchestration
+- `infrastructure-*`: cross-cutting technical concerns such as interceptors, correlation ID, logging, global error handling, configuration adapters
+
+## Dependency direction
+- UI libraries must not depend on feature libraries.
+- Utility libraries must not depend on feature or UI libraries.
+- Data-access libraries must not depend on UI libraries.
+- Feature libraries may depend on UI, state, model/contracts, and data-access libraries.
+- Infrastructure libraries must not depend on feature UI libraries.
+- Avoid circular dependencies completely.
+
+## Cross-cutting concerns
+- Put global HTTP interceptors, correlation ID handling, logging adapters, and global exception handling into dedicated infrastructure libraries.
+- Keep shell-wide orchestration concerns in shell or app-level orchestration libraries.
+- Do not scatter cross-cutting technical concerns across multiple feature libraries.
+
+## Nx generation and organization
+- Prefer creating new functionality in the correct library instead of adding everything into apps.
+- Keep libraries cohesive and narrowly focused.
+- Do not create oversized shared libraries with mixed responsibilities.
+- Prefer vertical-slice-friendly library design where each feature owns its UI, state, and data-access pieces.
+
+## Public API
+- Export only what should be consumed by other libraries/apps.
+- Avoid leaking internal implementation details in public APIs.
+- Keep library entrypoints clean and intentional.
+
+## Testing in Nx
+- Keep tests close to the code they validate.
+- Prefer focused unit tests at library level.
+- Avoid unnecessary integration coupling across libraries.
+
+## Refactoring in Nx
+When refactoring:
+- preserve project boundaries
+- avoid deep imports
+- move reusable code into appropriate libs
+- do not collapse clear library separation into generic shared dumping grounds

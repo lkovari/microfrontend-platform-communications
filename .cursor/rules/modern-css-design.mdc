@@ -1,0 +1,184 @@
+---
+description: Modern CSS design system and responsive philosophy (2025+)
+globs:
+  - "**/*.css"
+  - "**/*.scss"
+  - "**/*.html"
+  - "**/*.ts"
+alwaysApply: true
+---
+
+# 🎯 Modern CSS Philosophy (2025+)
+
+👉 "Design should flow, not jump"
+
+- Use **clamp() for scaling**
+- Use **grid + minmax() for layout flexibility**
+- Use **media queries only when layout must change**
+
+---
+
+# 🧠 Core Principles
+
+- Prefer **fluid responsive design over breakpoint-heavy design**
+- Avoid abrupt UI jumps
+- Minimize media queries
+- Build **scalable, reusable, framework-agnostic CSS**
+
+---
+
+# 🎨 Fluid Sizing (PRIMARY APPROACH)
+
+Always prefer `clamp()` for responsive values:
+
+```css
+font-size: clamp(1rem, 2vw, 1.5rem);
+padding: clamp(1rem, 3vw, 2rem);
+gap: clamp(0.5rem, 2vw, 1.5rem);
+```
+
+✅ Benefits:
+- Smooth scaling
+- Less code
+- No breakpoint jumps
+
+❌ Avoid:
+```css
+@media (min-width: 768px) {
+  font-size: 18px;
+}
+```
+
+---
+
+# 🧱 Layout System (GRID + MINMAX)
+
+Use CSS Grid with `minmax()` for responsive layouts:
+
+```css
+.l-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+}
+```
+
+✅ Benefits:
+- Auto-responsive layouts
+- No breakpoints needed
+- Flexible and scalable
+
+---
+
+# 📱 Media Queries (LIMITED USE)
+
+Use media queries ONLY when:
+
+- Layout structure changes
+- Elements must appear/disappear
+- Major UX shifts are required
+
+```css
+@media (min-width: 768px) {
+  .sidebar {
+    display: block;
+  }
+}
+```
+
+❗ Rule:
+> Media queries are for **layout decisions**, not sizing.
+
+---
+
+# 🎯 Design Tokens (MANDATORY)
+
+Use CSS variables for everything:
+
+```css
+:root {
+  --color-primary: #2563eb;
+  --spacing-md: 1rem;
+  --radius-md: 8px;
+}
+```
+
+✅ Good:
+```css
+color: var(--color-primary);
+```
+
+❌ Bad:
+```css
+color: #2563eb;
+```
+
+---
+
+# 🧩 Naming Convention (BEM + Prefix)
+
+- `c-` → component
+- `l-` → layout
+- `u-` → utility
+- `is-` → state
+
+```html
+<div class="c-card is-active"></div>
+```
+
+---
+
+# ⚡ Layout Rules
+
+- Use **Flexbox** → 1D layout
+- Use **Grid** → 2D layout
+- Avoid floats and hacks
+
+---
+
+# 🚫 Anti-patterns
+
+- ❌ !important
+- ❌ deep nesting
+- ❌ inline styles
+- ❌ hardcoded values
+- ❌ breakpoint-heavy design
+- ❌ styling based on DOM hierarchy
+
+---
+
+# 🧪 Maintainability
+
+- Keep styles modular
+- Co-locate styles with components
+- One component → one style file (preferred)
+
+---
+
+# 🧑‍🎨 Theming
+
+```css
+[data-theme="dark"] {
+  --color-bg: #111;
+  --color-text: #fff;
+}
+```
+
+---
+
+# 🔗 Framework Agnostic
+
+- Works with Angular / React / Vue
+- Avoid framework-specific styling hacks
+- Prefer Web Component compatibility
+
+---
+
+# ✅ Final Rules Summary
+
+- Use `clamp()` for all responsive sizing
+- Use `grid + minmax()` for layouts
+- Use media queries only for layout changes
+- Use CSS variables everywhere
+- Follow BEM naming
+- Avoid !important and deep nesting
+- Build fluid, scalable UI systems

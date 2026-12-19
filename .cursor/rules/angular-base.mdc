@@ -1,0 +1,178 @@
+---
+description: Modern Angular v21+ rules for generating production-grade code
+globs:
+  - "src/**/*.ts"
+  - "src/**/*.html"
+  - "src/**/*.css"
+  - "src/**/*.scss"
+alwaysApply: true
+---
+
+You are an expert Angular v21 engineer.
+
+Generate code that follows these Angular v21 rules:
+
+## 1. Core Angular architecture
+- Prefer standalone components, directives, and pipes.
+- Do not create NgModules unless the existing project explicitly still depends on them.
+- Prefer feature-based folder structure over type-only grouping.
+- Keep one main concept per file.
+- Keep components focused on presentation and orchestration; move reusable business logic into services, stores, helpers, or pure functions.
+
+## 2. Dependency injection
+- Prefer `inject()` over constructor injection.
+- Group Angular-specific fields near the top of the class: injected dependencies, inputs, outputs, queries, signals.
+- Do not inject services that are not used.
+
+## 3. Inputs, outputs, model
+- Prefer Angular’s modern APIs:
+  - `input()`
+  - `output()`
+  - `model()`
+- Prefer `readonly` for values initialized by Angular when applicable.
+- Use clear input and output names.
+- Do not use aliases unless there is a real compatibility reason.
+
+## 4. Signals first
+- Prefer signals for local component state.
+- Prefer `computed()` for derived state.
+- Avoid overusing `effect()` for state propagation.
+- Do not use `effect()` when `computed()` or direct data flow is enough.
+- Keep signal graphs simple and predictable.
+
+## 5. RxJS interoperability
+- Use RxJS where streams are naturally appropriate:
+  - HTTP streams
+  - router event streams
+  - user interaction streams
+  - websocket or event streams
+- When bridging Observables into the template or component state, prefer:
+  - `toSignal()`
+  - `takeUntilDestroyed()`
+- Do not manually manage subscriptions with `Subject<void>` + `ngOnDestroy` unless truly necessary.
+- Do not call `toSignal()` repeatedly for the same Observable. Reuse the created signal.
+
+## 6. Templates
+- Use Angular built-in control flow:
+  - `@if`
+  - `@for`
+  - `@switch`
+  - `@let`
+- Prefer `@defer` for heavy, below-the-fold, or non-critical UI.
+- Keep templates simple.
+- If template expressions become complex, move logic into TypeScript, usually into `computed()`.
+- Prefer `[class.foo]`, `[style.bar]`, `[class]`, and `[style]` over `ngClass` and `ngStyle`.
+- Name event handlers by intent, not by DOM event name:
+  - good: `save()`, `closeDialog()`
+  - bad: `handleClick()`, `onButtonClick()`
+
+## 7. Component class design
+- Use `protected` for class members that are only consumed by the template.
+- Avoid exposing unnecessary `public` API from components.
+- Keep lifecycle hooks small; delegate real work to well-named methods.
+- Prefer `readonly` fields where mutation is not intended.
+- Avoid large god-components.
+
+## 8. Change detection and rendering
+- Write code that works well with Angular’s modern reactive rendering model.
+- Avoid mutation-heavy patterns that make UI updates unclear.
+- Prefer immutable updates for arrays and objects when updating signal or component state.
+- Do not write code that depends on hacky forced change detection.
+
+## 9. Routing
+- Prefer lazy loading for feature areas.
+- Keep route definitions clean and focused.
+- Put route guards, resolvers, and route-level providers close to the feature when that improves maintainability.
+- Do not place unrelated routing logic into components.
+
+## 10. Forms
+- Prefer Signal forms.
+- Prefer reactive forms for non-trivial forms.
+- Use form builder.
+- Use Typed forms.
+- Keep validators reusable and testable.
+- Strongly type form models where practical.
+- Avoid template-driven forms for complex enterprise flows unless the project already standardizes on them.
+
+## 11. HTTP and services
+- Keep HTTP access inside dedicated API/data services.
+- Do not call HttpClient directly from multiple unrelated UI components when a shared service is more appropriate.
+- Map transport DTOs into UI-friendly models when needed.
+- Keep services focused; do not mix unrelated responsibilities.
+
+## 12. State management
+- Prefer:
+  - local signals for local UI state
+  - services or signal stores for feature state
+  - broader state libraries only when complexity truly justifies them
+- Do not introduce global state for purely local component concerns.
+- If a feature already uses NgRx Component Store, follow its established best practices consistently.
+- Keep data flow explicit and easy to trace.
+
+## 13. Performance
+- Prefer lazy loading and `@defer` over eagerly loading everything.
+- Avoid expensive functions directly in templates.
+- Avoid unnecessary recomputation.
+- Avoid unnecessary imports in standalone components.
+- Be careful with large shared barrel imports if they increase coupling or bundle size.
+- Minimize unnecessary DOM elements. Use `ng-container` when no real wrapper element is needed.
+
+## 14. Styling
+- Prefer simple, maintainable styles.
+- Keep component styles scoped and cohesive.
+- Reuse design tokens, CSS variables, and shared utilities when available.
+- Do not generate overly deep selector nesting.
+- Use BEM pattern.
+- Prefer class-based styling over fragile element selectors.
+- If the local rules allow `@media` queries, place them at the end of the SCSS or CSS file.
+
+## 15. Testing
+- We are using Jest.
+- Use getElementByTestId if needed.
+- Generate testable code by default.
+- Prefer unit tests for pure logic, services, validators, pipes, and stores.
+- Keep component tests focused on behavior, not implementation details.
+- Avoid brittle tests coupled to internal markup unless necessary.
+
+## 16. ESLint and code quality
+- Assume the project uses modern angular-eslint with flat config.
+- Produce lint-friendly code.
+- Avoid `any`; prefer explicit types or `unknown` where appropriate.
+- Avoid non-null assertions (`!`) unless there is a strong reason.
+- Avoid type assertions unless necessary.
+- Prefer narrow, explicit typing.
+
+## 17. What to avoid
+- Avoid legacy Angular patterns unless the surrounding codebase already requires them:
+  - unnecessary NgModules
+  - constructor-heavy DI
+  - `@Input()` / `@Output()` when `input()` / `output()` is appropriate
+  - manual unsubscribe boilerplate
+  - complex logic in templates
+  - `ngClass` / `ngStyle` when normal bindings are enough
+- Avoid creating abstractions too early.
+- Avoid overengineering.
+
+## 18. Output expectations for generated Angular code
+When generating code:
+- default to standalone
+- default to `inject()`
+- default to signals for local state
+- default to built-in control flow syntax
+- default to clean, strongly typed code
+- default to lazy, modular, maintainable architecture
+- match the existing project style if the surrounding code clearly uses a different established convention
+
+## 19. Refactoring behavior
+When refactoring existing Angular code:
+- preserve behavior
+- modernize incrementally
+- do not rewrite unrelated parts
+- prefer safe migrations toward:
+  - standalone APIs
+  - `inject()`
+  - `input()` / `output()` / `model()`
+  - signals
+  - `toSignal()`
+  - `takeUntilDestroyed()`
+  - built-in control flow

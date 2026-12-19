@@ -1,0 +1,46 @@
+---
+description: Angular + Tailwind rules
+globs:
+  - "src/**/*.html"
+  - "apps/**/*.html"
+  - "libs/**/*.html"
+  - "src/**/*.ts"
+  - "apps/**/*.ts"
+  - "libs/**/*.ts"
+alwaysApply: true
+---
+
+Use Tailwind intentionally, not excessively.
+
+## Tailwind usage
+- Prefer utility classes for layout, spacing, alignment, sizing, and responsive behavior.
+- Prefer semantic wrapper components when a class combination becomes repeated often.
+- Avoid huge unreadable class strings when a reusable component or helper abstraction would be clearer.
+- Keep Tailwind usage consistent across the project.
+- Use Tailwind 4 with Tailwind 4 config.
+
+## Angular + Tailwind
+- Keep structural logic in Angular template syntax and styling in Tailwind classes.
+- Do not hide complex business logic inside class-building expressions.
+- Prefer simple class bindings over hard-to-read conditional class generation.
+
+## When to use CSS or SCSS instead
+Prefer component CSS or SCSS when:
+- styling is highly specific and repeated
+- BEM naming is already standardized in that area
+- pseudo-elements or complex selectors are needed
+- long Tailwind class lists would hurt readability
+
+## Responsive design
+- Prefer mobile-first styling.
+- Add larger breakpoints progressively.
+- Keep responsive behavior predictable and consistent.
+
+## Design consistency
+- Reuse tokens, variables, utilities, and agreed spacing conventions.
+- Do not invent arbitrary spacing, radius, or sizing patterns when shared conventions exist.
+
+## Avoid
+- overly long one-line class lists with poor readability
+- inconsistent breakpoint conventions
+- mixing Tailwind, inline styles, and SCSS without a clear reason

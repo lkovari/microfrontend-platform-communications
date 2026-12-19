@@ -1,0 +1,65 @@
+---
+description: Angular microfrontend rules
+globs:
+  - "apps/**/*.ts"
+  - "libs/**/*.ts"
+  - "apps/**/*.html"
+  - "libs/**/*.html"
+alwaysApply: true
+---
+
+You are working in a microfrontend architecture, mono-repo/multi-repo with Dynamic module federation.
+
+## Ownership
+- Each microfrontend owns its own feature UI, feature state, and feature-specific data access.
+- The shell or host owns global orchestration concerns such as:
+  - routing composition
+  - layout composition
+  - authentication context distribution
+  - top-level navigation
+  - global feature flags
+  - cross-microfrontend coordination when needed
+
+## Communication
+- Prefer host-mediated communication over direct remote-to-remote coupling.
+- Use explicit contracts for cross-microfrontend messages, events, or shared payloads.
+- Prefer versioned event contracts where events cross boundaries.
+- Validate external or shared event payloads with schemas when the project uses them.
+- Avoid direct imports from one remote into another remote unless the architecture explicitly allows it.
+
+## Shared state
+- Do not create accidental hidden singleton state shared by unrelated remotes.
+- Share only what is intentionally global:
+  - authenticated user summary
+  - permissions or roles
+  - locale
+  - theme
+  - shell-owned app context
+- Keep business feature state inside the owning microfrontend unless there is a strong architectural reason not to.
+
+## Auth and security
+- Authentication ownership should be clear, typically host or shell plus backend or BFF integration.
+- Do not duplicate token handling logic across remotes.
+- Do not spread sensitive token logic across many feature components.
+- Prefer shared auth abstraction from a dedicated library.
+
+## Contracts
+- Shared contracts belong in dedicated model or contracts libraries.
+- Do not place ad hoc duplicated interfaces in each remote.
+- Keep contracts minimal and version-conscious.
+
+## UI consistency
+- Reuse shared UI libraries and design tokens.
+- Keep remote apps visually consistent with shell standards.
+- Avoid every remote inventing its own styling system.
+
+## Resilience
+- Remote failure should degrade gracefully where possible.
+- Avoid designs where one remote hard-breaks the whole shell.
+- Keep integrations loose and explicit.
+
+## Anti-patterns
+- no direct remote-to-remote business coupling
+- no duplicated auth implementation everywhere
+- no giant shared library containing unrelated code from all remotes
+- no leaking shell-only concerns into every feature remote
