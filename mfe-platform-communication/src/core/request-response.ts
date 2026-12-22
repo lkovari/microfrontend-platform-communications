@@ -48,11 +48,15 @@ export class RequestResponseCoordinator {
     return true;
   }
 
-  dispose(): void {
-    for (const p of this.pendingByCausationId.values()) {
-      clearTimeout(p.timer);
-      p.reject(new BusValidationError('bus disposed', 'delivery'));
+  failAll(error: Error): void {
+    for (const pending of this.pendingByCausationId.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
     }
     this.pendingByCausationId.clear();
+  }
+
+  dispose(): void {
+    this.failAll(new BusValidationError('bus disposed', 'delivery'));
   }
 }

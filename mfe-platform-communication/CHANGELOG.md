@@ -6,6 +6,142 @@ Format: each entry lists **what** changed, **where** (`path:startLine-endLine`),
 
 ---
 
+## [0.4.0] - 2026-12-19
+
+### Summary
+
+Optional multi-origin transport for host/remote pairs that do not share one JavaScript realm. Existing bus methods are unchanged; `failPendingRequests` is additive. When `TransportMode` is unset, the existing in-process `EventTarget` path stays the default. Explicit `SameOrigin` uses the parent bridge; explicit `CrossOrigin` uses `postMessage` with structured clone and fail-closed receive checks. Package version `0.3.2` → `0.4.0`. Test count grows to 188.
+
+---
+
+### Added — Transport types, wire schema, and `tokensEqual` export
+
+**What:** Public `TransportMode`, `WireEnvelope`, and `MessageTransport`; Zod schemas for the wire envelope and CrossOrigin `{ token, env }` payload; `tokensEqual` exported from `/core`.
+
+**Where:**
+
+| File | Content |
+|------|---------|
+| `src/transport/transport.ts` | `TransportMode`, `WireEnvelopeKind`, `WireEnvelope`, `MessageTransport` |
+| `src/transport/wire-schema.ts` | `WireEnvelopeSchema`, `CrossOriginWirePayloadSchema` |
+| `src/core/host-bridge.ts:53-65` | `tokensEqual` constant-time compare, now exported |
+| `src/core/index.ts:40` | `tokensEqual` re-export |
+| `test/transport/wire-schema.spec.ts` | envelope accept/reject cases and `tokensEqual` |
+
+**Why:** Cross-context delivery needs a versioned wire contract and a reusable constant-time token compare.
+
+**Why better:** Unknown protocol versions, extra wire fields, and token mismatches can be rejected before a message reaches the bus. Callers can import `tokensEqual` instead of copying the helper.
+
+---
+
+### Added — SameOrigin, CrossOrigin, and switchable transports
+
+**What:** `createSameOriginTransport` sends through `parent.__MFE_BRIDGE__.tryPublish` and receives through the parent bus `observeAll`. `createCrossOriginTransport` sends `postMessage({ token, env }, peerOrigin)` and drops messages that fail origin, source, Zod, token, or `protocolVersion` checks. `createSwitchableTransport` pauses sends, creates the next transport, disposes the old one, and flushes a FIFO outbox. `switchTo` is async.
+
+**Where:**
+
+| File | Content |
+|------|---------|
+| `src/transport/same-origin-transport.ts` | parent bridge send/receive, fail-closed missing bridge |
+| `src/transport/cross-origin-transport.ts` | exact `peerOrigin`, structured-clone `postMessage`, receive guards, dispose |
+| `src/transport/switchable-transport.ts` | pause, FIFO outbox, serialized `switchTo`, dispose |
+| `test/transport/same-origin-transport.spec.ts` | T1, T2, bridge/token/dispose cases |
+| `test/transport/cross-origin-transport.spec.ts` | T3–T6, origin/token/schema/clone/dispose cases |
+| `test/transport/switchable-transport.spec.ts` | T7–T9 and switch lifecycle cases |
+
+**Why:** Same-window Module Federation cannot talk to an iframe remote. Same-origin iframes can use the parent bridge; cross-origin iframes need `postMessage`.
+
+**Why better:** Callers keep `publish` / `subscribe`. SameOrigin stays zero-copy. CrossOrigin never uses `'*'`, never logs the token, and leaves the listener alive after a dropped message. A failed `switchTo` keeps the previous transport active.
+
+---
+
+### Added — `createTransportBus`, pending-request cancel, echo suppression, state resync
+
+**What:** `createTransportBus` wraps a local bus: local publishes go out on the transport; inbound envelopes are `markRemote` + `attemptPublish`. Remote echoes are not sent back. A real `switchTo` fails pending `request` / `sendCommand` with `BusValidationError` `delivery` and a retryable message, then optionally republishes caller-listed state snapshots. Additive `Bus.failPendingRequests`.
+
+**Where:**
+
+| File | Content |
+|------|---------|
+| `src/transport/transport-bus.ts` | decorator, wire `kind`, echo suppression, switch fail/resync |
+| `src/transport/remote-mark.ts` | `WeakSet` remote mark, not a wire field |
+| `src/core/bus.ts:97,448-450` | `failPendingRequests` |
+| `src/core/request-response.ts:51-57` | `failAll` |
+| `test/bus.spec.ts:1685` | `failPendingRequests` rejects in-flight waits |
+| `test/transport/transport-bus.spec.ts` | T10–T13, policy/registry, resync, required dedupe |
+| `test/transport/cross-origin.integration.spec.ts` | I1 CrossOrigin round-trip, SameOrigin round-trip, default path has no `message` listener |
+
+**Why:** Separate buses cannot see each other. Request/response must cross the transport. A mode switch must not leave waiters hanging, and a late iframe must be able to refresh host state.
+
+**Why better:** Application code keeps the bus API. Receiving-bus Zod, policy, registry, TTL, and dedupe still apply. Echoes do not ping-pong. A deduped or rejected remote `messageId` is not retained, so the same id can be forwarded again after the dedupe window. Callers retry after a switch instead of waiting for timeout.
+
+---
+
+### Added — package export `./transport` and root re-export
+
+**What:** New entry `@lkovari/microfrontend-platform-communication/transport`. Root `src/index.ts` re-exports the transport barrel. tsup builds `transport/index`.
+
+**Where:**
+
+| File | Content |
+|------|---------|
+| `src/transport/index.ts` | public transport barrel |
+| `src/index.ts:4` | root re-export |
+| `tsup.config.ts:13` | `transport/index` entry |
+| `package.json:3,53-57` | version `0.4.0` and `./transport` ESM/CJS/types |
+
+**Why:** Consumers need a stable import path that does not pull framework adapters.
+
+**Why better:** Existing `"."`, `"./core"`, `"./angular"`, `"./react"`, and `"./vue"` entries stay. Transport is additive.
+
+---
+
+### Documentation — modes, diagrams, case studies, Web Messaging appendix
+
+**What:** English README chapter for default / SameOrigin / CrossOrigin, decision table, Mermaid architecture and flow diagrams, six case studies, required dedupe/`switchTo`/retry wiring. Future improvement 1 marked implemented in `0.4.0`. Appendix no longer says `postMessage` is unused.
+
+**Where:**
+
+| File | Content |
+|------|---------|
+| `README.md` | transport chapter, test index, appendix, future item 1 |
+| `../README.md` | same transport documentation, root-relative paths kept |
+
+**Why:** The previous README said the library never used `postMessage` and listed switchable transport as future work.
+
+**Why better:** Integrators can choose a mode, see the delivery and failure paths, and copy wiring without reading the source.
+
+---
+
+### Changed — package version
+
+**What:** `0.3.2` → `0.4.0` (`package.json`) for the additive transport API.
+
+---
+
+### Migration from 0.3.2
+
+| If you… | Action |
+|--------|--------|
+| Use same-window Module Federation only | No change. Do not set `TransportMode`. |
+| Embed a same-origin iframe remote | Create a child local bus with dedupe, `createSameOriginTransport`, and `createTransportBus`. |
+| Embed a cross-origin iframe remote | Both sides use `createCrossOriginTransport` with the exact peer origin and an out-of-band token. |
+| Switch modes at runtime | Await `switchTo`, then retry any `request` / `sendCommand` that rejected with `delivery`. |
+
+---
+
+### Verification commands
+
+```bash
+cd mfe-platform-communication
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+---
+
 ## [0.3.2] - 2026-06-07
 
 ### Summary

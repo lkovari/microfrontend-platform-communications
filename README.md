@@ -5,8 +5,9 @@
 The publishable package lives in [`mfe-platform-communication/`](mfe-platform-communication/) as `@lkovari/microfrontend-platform-communication` ([npm](https://www.npmjs.com/package/@lkovari/microfrontend-platform-communication)).
 
 This library is a framework-agnostic solution for messaging between microfrontends (Angular, React, Vue).
-It uses a host-orchestrated communication model. Runtime bus is based on browser EventTarget and CustomEvent,
-wrapped with a typed API. Contracts are TypeScript types; validation is done by Zod on the bus boundary.
+It uses a host-orchestrated communication model. The default runtime bus is based on browser EventTarget and CustomEvent,
+wrapped with a typed API. An optional transport layer connects same-origin or cross-origin iframes without changing that bus API.
+Contracts are TypeScript types; validation is done by Zod on the bus boundary.
 
 ## Features
 
@@ -22,6 +23,7 @@ Framework-agnostic, host-mediated messaging for native-federated microfrontends 
 - **State sync** — host-owned shared state with revisions and `replace` / `patch` / `remove` / `reset` operations, plus `getSnapshot()` for late-joining remotes.
 - **Framework adapters** — first-class Angular / React / Vue entry points.
 - **Contract snapshots** — `contracts-snapshot/` committed; CI fails on uncommitted schema drift.
+- **Optional multi-origin transport** — default path stays in-process `EventTarget`. Explicit `SameOrigin` uses the parent bridge. Explicit `CrossOrigin` uses `postMessage` with structured clone and fail-closed origin/source/token/schema checks. See [Multi-origin transport](#multi-origin-transport).
 
 ### Token-gated bridge access (security)
 
@@ -61,11 +63,11 @@ graph LR
 - The Host fans messages back out to the subscribed remotes.
 - The Host may also connect to a Backend / BFF (optional, e.g. NestJS).
 
-One shared bus instance exists, exposed via `window.__MFE_BRIDGE__`.
+On the default path, one shared bus instance exists, exposed via `window.__MFE_BRIDGE__`.
 
 Important:
 - Remote-to-remote communication also go via Host
-- Separate createBus() instances cannot see each other events
+- Separate createBus() instances cannot see each other events unless an explicit transport connects them — see [Multi-origin transport](#multi-origin-transport)
 
 ## Architecture
 
@@ -119,6 +121,17 @@ graph TB
         Bus --> BEV
         HB --> Bus
         HB --> SS
+        TxBus --> Bus
+    end
+
+    subgraph Transport["Transport — optional, src/transport"]
+        SameTx["SameOriginTransport<br/>parent.tryPublish / observeAll"]
+        CrossTx["CrossOriginTransport<br/>postMessage + structured clone"]
+        SwitchTx["SwitchableTransport<br/>switchTo"]
+        TxBus["createTransportBus"]
+        SwitchTx --> SameTx
+        SwitchTx --> CrossTx
+        TxBus --> SwitchTx
     end
 
     subgraph Adapters["Framework Adapters"]
@@ -163,6 +176,7 @@ graph TB
     style External fill:#fce4ec,stroke:#c62828,color:#000
     style Contracts fill:#e3f2fd,stroke:#1565c0,color:#000
     style Core fill:#e8f5e9,stroke:#2e7d32,color:#000
+    style Transport fill:#ede7f6,stroke:#4527a0,color:#000
     style Adapters fill:#fff3e0,stroke:#e65100,color:#000
     style NG fill:#fff3e0,stroke:#dd2c00,color:#000
     style RC fill:#fff3e0,stroke:#0277bd,color:#000
@@ -564,6 +578,639 @@ classDiagram
     UserContextMessage --> UserContext
 ```
 
+## Multi-origin transport
+
+The bus API stays the same: `publish`, `attemptPublish`, `sendCommand`, `request`, `subscribe`, and `observeAll`. Transport is an optional layer that connects a host and a remote that run in **separate browsing contexts**. If you never set a `TransportMode`, the library keeps the current in-process SameOrigin path: `createBus` + `createHostBridge` + `window.__MFE_BRIDGE__`. No transport listener is created.
+
+Public mode union:
+
+```ts
+type TransportMode = 'SameOrigin' | 'CrossOrigin';
+```
+
+Import from the root package or from `@lkovari/microfrontend-platform-communication/transport`.
+
+Mode selection is always explicit. The library never probes `window.parent.location` to guess a mode.
+
+### When to use each path
+
+| Scenario | Path | Technology | Copying | Delivery | Security checks |
+| --- | --- | --- | --- | --- | --- |
+| Same-window Module Federation | Default (no `TransportMode`) | WHATWG `EventTarget` + `CustomEvent` | None — object references | Sync or microtask, same JS realm | Bridge token on `getBus` / `tryPublish` when configured |
+| Same-origin iframe | Explicit `SameOrigin` | Parent `window.__MFE_BRIDGE__.tryPublish` and parent bus `observeAll` | None — object references | Same-origin direct call; receive via parent `observeAll` | Parent bridge handle + token; missing/invalid bridge throws |
+| Cross-origin iframe | Explicit `CrossOrigin` | W3C `window.postMessage` | Browser structured clone | Asynchronous | Exact `peerOrigin` (never `'*'`), `event.origin`, `event.source`, Zod, `tokensEqual`, `protocolVersion` |
+
+`MessageChannel`, `BroadcastChannel`, SharedWorker, and automatic iframe discovery are out of scope for `0.4.0`.
+
+### Default path — in-process SameOrigin
+
+Use this when the host and remotes share one JavaScript realm: Module Federation loads remote bundles into the host page. Technology: WHATWG `EventTarget` and `CustomEvent`. Delivery passes the same object reference. There is no serialization and no `postMessage`.
+
+This is the Module Federation default because remotes already run in the host window. `provideBus`, `provideHostBridge`, and `provideRemotePlatformBus` keep their current signatures. They do not take a required transport option.
+
+```mermaid
+flowchart LR
+    Remote["Remote same window"] -->|"getBus / tryPublish"| Bridge["window.__MFE_BRIDGE__"]
+    Bridge --> HostBus["Host Bus EventTarget"]
+    HostBus -->|"CustomEvent object reference"| Remote
+```
+
+The diagram shows the default topology. The remote reads `window.__MFE_BRIDGE__` on its own window, obtains the host bus, and publishes through the bridge. No transport object exists. If the bridge is missing, `provideRemotePlatformBus` still fails the same way it did before `0.4.0`.
+
+```mermaid
+sequenceDiagram
+    participant Remote
+    participant Bridge as Host bridge
+    participant Bus as Host Bus
+    participant Sub as Subscriber
+
+    Remote->>Bridge: tryPublish(message, token?)
+    Bridge->>Bus: attemptPublish
+    Bus->>Bus: Zod, policy, registry, dedupe, TTL
+    Bus->>Sub: CustomEvent with the same object reference
+```
+
+Publish and subscribe stay on one `EventTarget`. Validation, policy, and delivery order are unchanged from earlier releases.
+
+### Explicit SameOrigin transport — same-origin iframe
+
+Use this when the remote runs in an iframe whose origin matches the host, so `window.parent.__MFE_BRIDGE__` is readable. Technology: a direct call to the parent bridge. There is no `postMessage` and no structured clone.
+
+Send path: child `createSameOriginTransport({ parentWindow, token })` calls `parent.__MFE_BRIDGE__.tryPublish(message, token)`. If the parent bridge is missing or invalid, construction throws. A rejected `tryPublish` is not treated as success.
+
+Receive path: the same transport subscribes to the parent bus `observeAll`. Parent publishes therefore reach the child transport `onReceive` handler as object references.
+
+```mermaid
+flowchart TB
+    subgraph ChildFrame["Same-origin iframe"]
+        ChildBus["Child local Bus"]
+        SameTx["SameOriginTransport"]
+        ChildBus --> SameTx
+    end
+    subgraph HostPage["Host page"]
+        ParentBridge["parent.__MFE_BRIDGE__"]
+        HostBus["Host Bus"]
+        ParentBridge --> HostBus
+    end
+    SameTx -->|"tryPublish(message, token)"| ParentBridge
+    HostBus -->|"observeAll"| SameTx
+    SameTx -->|"attemptPublish"| ChildBus
+```
+
+The child owns a local bus. `createTransportBus` forwards local publishes to `SameOriginTransport`, which calls the parent bridge. Host publishes appear on the parent bus; the child transport hears them through `observeAll` and delivers them into the child bus with `attemptPublish`.
+
+```mermaid
+sequenceDiagram
+    participant Child as Child local Bus
+    participant Tx as SameOriginTransport
+    participant Bridge as Parent bridge
+    participant Host as Host Bus
+    participant ChildSub as Child subscriber
+
+    Child->>Tx: observeAll sees local publish
+    Tx->>Bridge: tryPublish(message, token)
+    Bridge->>Host: attemptPublish
+    Host->>Tx: observeAll
+    Tx->>Child: attemptPublish(markRemote)
+    Child->>ChildSub: CustomEvent
+    Host->>Tx: later host publish via observeAll
+    Tx->>Child: attemptPublish(markRemote)
+    Child->>ChildSub: host message
+```
+
+Child publish reaches the host bus, then returns through parent `observeAll`. Echo suppression on the transport bus drops that echo so the child subscriber sees the message once. A later host publish follows the receive half of the same path.
+
+### CrossOrigin transport — cross-origin iframe
+
+Use this when the iframe origin differs from the host. Technology: W3C `window.postMessage`. The library does **not** run its own `JSON.stringify` / `JSON.parse` round trip. The browser structured-clones the wire object `{ token, env }` before the other browsing context receives it.
+
+Construction requires a precise `peerOrigin`. An empty string or `'*'` throws before any `message` listener is registered.
+
+Send, step by step:
+
+1. The sender Zod-validates the `WireEnvelope` (`protocolVersion`, `kind`, `message`). An invalid envelope throws; the listener stays alive.
+2. The sender calls `peer.postMessage({ token, env }, peerOrigin)`. The second argument is the exact peer origin.
+3. The browser structured-clones the payload. The receiver gets a new object. Functions, class instances, and `EventTarget` values cannot cross this boundary. TypeScript types are not preserved automatically; the receiver re-validates.
+4. Delivery is asynchronous.
+
+Receive, step by step:
+
+1. The `message` listener checks `event.origin === peerOrigin`.
+2. It checks `event.source === peer`.
+3. It Zod-parses `{ token, env }` and the inner `WireEnvelope`.
+4. It compares the token with `tokensEqual`.
+5. It requires `protocolVersion === MFE_BRIDGE_PROTOCOL_VERSION` (currently `1`). An unknown version is dropped.
+6. A valid envelope is handed to `createTransportBus`, which calls local `attemptPublish`. Zod, policy, registry, TTL, and dedupe run again on the receiving bus.
+
+Any failed receive check drops the message. The listener stays registered. The token is never written to logs or observability payloads.
+
+```mermaid
+flowchart LR
+    subgraph HostSide["Host browsing context"]
+        HostBus["Host local Bus"]
+        HostTx["Host CrossOriginTransport"]
+        HostBus --> HostTx
+    end
+    subgraph ChildSide["Child browsing context"]
+        ChildTx["Child CrossOriginTransport"]
+        ChildBus["Child local Bus"]
+        ChildTx --> ChildBus
+    end
+    HostTx -->|"postMessage({ token, env }, childOrigin)"| ChildTx
+    ChildTx -->|"postMessage({ token, env }, hostOrigin)"| HostTx
+```
+
+Each side owns a local bus and a `CrossOriginTransport`. The transports are peers: each `peer` is the other window, and each `peerOrigin` is the other origin.
+
+```mermaid
+sequenceDiagram
+    participant Sender as Sender transport
+    participant Browser
+    participant Receiver as Receiver transport
+    participant Bus as Receiver local Bus
+
+    Sender->>Sender: Zod-validate WireEnvelope
+    Sender->>Browser: postMessage({ token, env }, peerOrigin)
+    Browser->>Browser: structured clone
+    Browser->>Receiver: MessageEvent
+    Receiver->>Receiver: origin, source, Zod, tokensEqual, protocolVersion
+    Receiver->>Bus: attemptPublish
+    Bus->>Bus: Zod, policy, registry, TTL, dedupe
+```
+
+This is browser structured clone, not a library JSON codec. Consequences:
+
+- The received `message` and `payload` are new object references. Content matches; identity does not.
+- An own property whose value is `undefined` survives structured clone: the received payload still has that key, and the value is `undefined`.
+- Contract timestamps are already ISO strings (`occurredAtUtc`). A `Date` instance is not part of the wire contract.
+- Non-cloneable payloads make `postMessage` throw. That send fails; the receive listener stays alive.
+
+```mermaid
+flowchart TD
+    Event["message event"] --> Origin{"origin === peerOrigin?"}
+    Origin -->|no| Drop["drop; listener stays"]
+    Origin -->|yes| Source{"source === peer?"}
+    Source -->|no| Drop
+    Source -->|yes| Schema{"Zod token + WireEnvelope?"}
+    Schema -->|no| Drop
+    Schema -->|yes| Token{"tokensEqual?"}
+    Token -->|no| Drop
+    Token -->|yes| Version{"protocolVersion === 1?"}
+    Version -->|no| Drop
+    Version -->|yes| Deliver["onReceive → attemptPublish"]
+```
+
+Invalid origin, source, schema, token, or protocol version never throws out of the listener. The next valid message is still delivered.
+
+### Package layer with transport
+
+```mermaid
+graph TB
+    subgraph Package["Package layers"]
+        ContractsLayer["src/contracts + src/schemas"]
+        CoreLayer["src/core<br/>createBus / createHostBridge"]
+        TransportLayer["src/transport"]
+        AdapterLayer["src/angular / react / vue"]
+        ContractsLayer --> CoreLayer
+        TransportLayer --> CoreLayer
+        AdapterLayer --> CoreLayer
+    end
+    subgraph DefaultPath["Default — no TransportMode"]
+        RemoteSame["Remote same window"] -->|"getBus"| HostBusDefault["Host Bus"]
+    end
+    subgraph SameOriginPath["SameOrigin iframe"]
+        ChildBusA["Child local Bus"] --> SameTx["SameOriginTransport"]
+        SameTx -->|"parent.tryPublish"| HostBusSame["Host Bus"]
+        HostBusSame -->|"observeAll"| SameTx
+    end
+    subgraph CrossOriginPath["CrossOrigin iframe"]
+        ChildBusB["Child local Bus"] --> CrossTx["CrossOriginTransport"]
+        CrossTx -->|"postMessage"| HostTx["Host CrossOriginTransport"]
+        HostTx --> HostBusCross["Host Bus"]
+    end
+    CoreLayer --> DefaultPath
+    TransportLayer --> SameOriginPath
+    TransportLayer --> CrossOriginPath
+```
+
+`src/transport` sits beside `src/core`. Core remains the default runtime. Transport is opt-in. When `TransportMode` is unset, only the default branch runs. Explicit SameOrigin and CrossOrigin branches are constructed by the caller. `createSwitchableTransport` swaps SameOrigin and CrossOrigin factories. `createTransportBus` wraps a local bus so application code keeps calling `publish` / `subscribe` / `request`.
+
+### Switchable transport
+
+`createSwitchableTransport({ factories, initialMode })` exposes `mode`, `send`, `onReceive`, `dispose`, and `switchTo(mode): Promise<void>`.
+
+Same-mode `switchTo` is a no-op: the active transport is not disposed. A real switch:
+
+1. Pauses sends and queues them in a FIFO outbox.
+2. Yields so callers can publish during the switch.
+3. Creates the next transport from the factory for the target mode.
+4. Disposes the old transport and removes its listener.
+5. Flushes the outbox FIFO onto the new transport.
+
+Receive handlers stay on the switchable wrapper, so the same handler continues after the switch. Overlapping `switchTo` calls run in order. The next transport is created before the old one is disposed. If a factory throws, the error propagates, the previous transport stays active, queued sends flush on that previous transport, and the wrapper does not stay paused. `dispose` during a switch rejects the switch and does not recreate a transport.
+
+```mermaid
+flowchart TD
+    Start["switchTo(nextMode)"] --> Same{"same mode and idle?"}
+    Same -->|yes| Noop["no-op"]
+    Same -->|no| Pause["pause; enqueue sends"]
+    Pause --> Yield["await Promise.resolve()"]
+    Yield --> Factory["factories[nextMode]()"]
+    Factory -->|throws| Fail["rethrow; keep previous transport; flush outbox; unpause"]
+    Factory -->|ok| DisposeOld["dispose old transport"]
+    DisposeOld --> Bind["bind new transport"]
+    Bind --> Flush["flush outbox FIFO"]
+```
+
+There is no extra transport timeout. Existing `request` / `sendCommand` timeouts still apply.
+
+### Transport bus, echo prevention, request/response
+
+`createTransportBus({ local, transport, resyncState? })` returns a `Bus`. The local bus **must** enable dedupe (`dedupe: { enabled: true, windowMs }`). Without dedupe, a repeated remote `messageId` can be delivered twice. `observeAll` re-parses the event through Zod, so object identity is not enough for echo suppression; the wrapper also tracks remote `messageId`s.
+
+Outgoing: local `observeAll` skips remote-marked messages and otherwise `transport.send`s a `WireEnvelope`. Incoming: `markRemote` + local `attemptPublish`. The remote mark is a `WeakSet`. It is not a wire field.
+
+Wire `kind`:
+
+- no `causationId` → `publish`
+- `causationId` matching a pending local `sendCommand` → `ack`
+- other `causationId` → `response`
+
+Incoming envelopes of every kind go through `attemptPublish`. The request coordinator still resolves by `causationId === request.messageId`.
+
+```mermaid
+sequenceDiagram
+    participant Child as Child transport Bus
+    participant ChildTx as Child transport
+    participant HostTx as Host transport
+    participant Host as Host transport Bus
+    participant HostHandler as Host subscriber
+
+    Child->>ChildTx: request / sendCommand
+    ChildTx->>HostTx: WireEnvelope kind publish
+    HostTx->>Host: attemptPublish
+    Host->>HostHandler: query or command
+    HostHandler->>Host: response or ack with causationId
+    Host->>HostTx: WireEnvelope kind response or ack
+    HostTx->>ChildTx: deliver
+    ChildTx->>Child: attemptPublish
+    Child->>Child: coordinator resolves by causationId
+```
+
+`request` and `sendCommand` keep their local coordinator. The response or ack travels back on the transport and is published locally, which resolves the Promise. The responder must still set `causationId` to the request or command `messageId`.
+
+```mermaid
+flowchart LR
+    LocalPub["Local publish"] --> Observe["local.observeAll"]
+    Observe --> Remote{"remote mark or remote messageId?"}
+    Remote -->|yes| Skip["do not send"]
+    Remote -->|no| Send["transport.send"]
+    Incoming["transport.onReceive"] --> Mark["markRemote + remember messageId"]
+    Mark --> Attempt["local.attemptPublish"]
+```
+
+A message that arrived from the peer is marked remote before local delivery. When that delivery hits `observeAll`, the wrapper skips `transport.send`, so the peer does not receive its own message back.
+
+### Pending requests during `switchTo`
+
+When `createTransportBus` wraps a `SwitchableTransport`, a real mode change first calls `failPendingRequests` with `BusValidationError` code `delivery` and message `transport switched; retry the request`. Same-mode `switchTo` does not fail pending work. After the switch, the caller retries with a new `messageId`.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Bus as Transport Bus
+    participant Switch as SwitchableTransport
+
+    App->>Bus: request(query)
+    App->>Switch: switchTo('CrossOrigin')
+    Switch->>Bus: failPendingRequests
+    Bus-->>App: BusValidationError code delivery, retry
+    Switch->>Switch: create CrossOrigin, dispose old, flush outbox
+    App->>Bus: request(query with new messageId)
+    Bus-->>App: response
+```
+
+### State resync after switch
+
+`resyncState` is optional and caller-owned because the state coordinator does not list keys:
+
+```ts
+resyncState: {
+  stateKeys: ['person'],
+  getSnapshot: (stateKey) => coordinator.getSnapshot(stateKey),
+  getRevision: (stateKey) => coordinator.getRevision(stateKey),
+  buildReplaceMessage: (stateKey, snapshot, revision) => replaceMessage,
+}
+```
+
+After a real mode change, the wrapper republishes each listed key as a `replace` message using the live snapshot and `getRevision`. Switch the receiving side first, then the sending side, so the receiver is already listening on the new transport when the snapshot is published.
+
+### Security
+
+- The host generates the access token (`generateAccessToken` / `createHostBridge({ accessToken })`) and passes it out-of-band: iframe init data or a provider option. Never put the token in a URL query.
+- CrossOrigin `postMessage` always uses the exact `peerOrigin`. `'*'` is rejected at construction.
+- Receive checks origin, source, Zod, `tokensEqual`, and `protocolVersion`.
+- Token values must not be logged.
+- Incoming remote messages still pass the receiving bus policy, registry, and sensitivity checks.
+
+### Required wiring
+
+- Enable dedupe on every local bus that is wrapped by `createTransportBus`.
+- Call `switchTo` yourself only when the runtime mode actually changes. There is no automatic mode detection. Fixed SameOrigin or CrossOrigin wiring does not need `switchTo`.
+- Retry `request` / `sendCommand` after a switch-time `delivery` rejection.
+- Dispose the transport bus, the local bus, and the transport. `createTransportBus().dispose()` removes its observers and restores a wrapped `switchTo`; it does not dispose the injected local bus or transport.
+
+### Case studies
+
+#### 1. Default host and remote, no transport
+
+```ts
+import {
+  createBus,
+  createHostBridge,
+} from '@lkovari/microfrontend-platform-communication';
+
+const hostBus = createBus({
+  appId: 'shell-host',
+  dispatch: 'microtask',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:filters-changed': OrdersFiltersEventSchema },
+});
+
+createHostBridge({
+  appId: 'shell-host',
+  bus: hostBus,
+  remotes: ['remote-orders'],
+});
+
+const remoteBus = window.__MFE_BRIDGE__?.getBus();
+remoteBus?.subscribe('orders:filters-changed', (message) => {
+  void message;
+});
+```
+
+This is the current Module Federation path. No `TransportMode`, no `message` listener.
+
+#### 2. Same-origin iframe remote
+
+```ts
+import {
+  createBus,
+  createHostBridge,
+  createSameOriginTransport,
+  createTransportBus,
+} from '@lkovari/microfrontend-platform-communication';
+
+const hostBus = createBus({
+  appId: 'shell-host',
+  dispatch: 'sync',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:filters-changed': OrdersFiltersEventSchema },
+});
+
+createHostBridge({
+  appId: 'shell-host',
+  bus: hostBus,
+  remotes: ['remote-orders'],
+  accessToken,
+});
+
+const childLocal = createBus({
+  appId: 'remote-orders',
+  dispatch: 'sync',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:filters-changed': OrdersFiltersEventSchema },
+});
+
+const child = createTransportBus({
+  local: childLocal,
+  transport: createSameOriginTransport({
+    parentWindow: window.parent,
+    token: accessToken,
+  }),
+});
+
+child.publish(filtersChangedMessage);
+```
+
+The host keeps `createBus` + `createHostBridge`. The iframe child uses a local bus plus SameOrigin transport. Parent bridge access must succeed; otherwise construction throws.
+
+#### 3. Cross-origin iframe remote
+
+```ts
+import {
+  createBus,
+  createCrossOriginTransport,
+  createTransportBus,
+} from '@lkovari/microfrontend-platform-communication';
+
+const hostLocal = createBus({
+  appId: 'shell-host',
+  dispatch: 'sync',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:filters-changed': OrdersFiltersEventSchema },
+});
+
+iframe.addEventListener('load', () => {
+  const peer = iframe.contentWindow;
+  if (peer === null) {
+    throw new Error('iframe contentWindow is not available');
+  }
+  const host = createTransportBus({
+    local: hostLocal,
+    transport: createCrossOriginTransport({
+      peer,
+      peerOrigin: 'https://remote.example',
+      token: accessToken,
+    }),
+  });
+  void host;
+});
+
+const childLocal = createBus({
+  appId: 'remote-orders',
+  dispatch: 'sync',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:filters-changed': OrdersFiltersEventSchema },
+});
+
+const child = createTransportBus({
+  local: childLocal,
+  transport: createCrossOriginTransport({
+    peer: window.parent,
+    peerOrigin: 'https://host.example',
+    token: accessToken,
+  }),
+});
+```
+
+Both sides use CrossOrigin transport. Create the host transport after the iframe `load` event, and only when `contentWindow` is present. `peerOrigin` is the other window's origin. The token is supplied by the host out-of-band, never from the iframe URL.
+
+#### 4. Request and `sendCommand` across the transport
+
+```ts
+host.subscribe('orders:query', (message) => {
+  host.publish({
+    ...resultMessage,
+    correlationId: message.correlationId,
+    causationId: message.messageId,
+  });
+});
+
+host.subscribe('orders:refresh', (message) => {
+  host.publish({
+    ...ackMessage,
+    correlationId: message.correlationId,
+    causationId: message.messageId,
+  });
+});
+
+const response = await child.request(queryMessage, 5000);
+const ack = await child.sendCommand(commandMessage);
+```
+
+Register the host handlers before the child waits. The responder sets `causationId` to the incoming `messageId`. The child coordinator resolves when that response or ack is `attemptPublish`ed locally after transport delivery.
+
+#### 5. `switchTo('CrossOrigin')` after the iframe loads
+
+This example keeps the same iframe document. The iframe starts same-origin. The host creates the bridge first. The child then starts in SameOrigin. After `load`, the host installs CrossOrigin and the child calls `switchTo('CrossOrigin')`. An origin navigation would reload the child, so the new document must start in `CrossOrigin` instead of calling `switchTo`.
+
+Host page, before the iframe child boots:
+
+```ts
+import {
+  createBus,
+  createCrossOriginTransport,
+  createHostBridge,
+  createTransportBus,
+} from '@lkovari/microfrontend-platform-communication';
+
+const hostLocal = createBus({
+  appId: 'shell-host',
+  dispatch: 'sync',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:query': OrdersQuerySchema, 'orders:result': OrdersResultSchema },
+});
+
+createHostBridge({
+  appId: 'shell-host',
+  bus: hostLocal,
+  remotes: ['remote-orders'],
+  accessToken,
+});
+
+iframe.addEventListener('load', () => {
+  const peer = iframe.contentWindow;
+  if (peer === null) {
+    throw new Error('iframe contentWindow is not available');
+  }
+  const host = createTransportBus({
+    local: hostLocal,
+    transport: createCrossOriginTransport({
+      peer,
+      peerOrigin: childOrigin,
+      token: accessToken,
+    }),
+  });
+  host.subscribe('orders:query', (message) => {
+    queueMicrotask(() => {
+      host.publish({
+        ...resultMessage,
+        correlationId: message.correlationId,
+        causationId: message.messageId,
+      });
+    });
+  });
+  void host;
+});
+```
+
+Child iframe, after the parent bridge exists:
+
+```ts
+import {
+  createBus,
+  createCrossOriginTransport,
+  createSameOriginTransport,
+  createSwitchableTransport,
+  createTransportBus,
+} from '@lkovari/microfrontend-platform-communication';
+
+const childLocal = createBus({
+  appId: 'remote-orders',
+  dispatch: 'sync',
+  dedupe: { enabled: true, windowMs: 5000 },
+  validators: { 'orders:query': OrdersQuerySchema, 'orders:result': OrdersResultSchema },
+});
+
+const childSwitch = createSwitchableTransport({
+  initialMode: 'SameOrigin',
+  factories: {
+    SameOrigin: () =>
+      createSameOriginTransport({
+        parentWindow: window.parent,
+        token: accessToken,
+      }),
+    CrossOrigin: () =>
+      createCrossOriginTransport({
+        peer: window.parent,
+        peerOrigin: hostOrigin,
+        token: accessToken,
+      }),
+  },
+});
+const child = createTransportBus({ local: childLocal, transport: childSwitch });
+
+async function moveChildToCrossOrigin(): Promise<void> {
+  const pending = child.request(queryMessage, 5000);
+  const switching = childSwitch.switchTo('CrossOrigin');
+  try {
+    await pending;
+  } catch {
+    await switching;
+    await child.request(
+      { ...queryMessage, messageId: crypto.randomUUID() },
+      5000,
+    );
+    return;
+  }
+  await switching;
+}
+```
+
+Call `moveChildToCrossOrigin()` only after the host `load` handler has installed the CrossOrigin listener. If a request is in flight when the child mode actually changes, it rejects with `BusValidationError` `delivery` and a retryable message. Retry after `switchTo` resolves, with a new `messageId`. A cross-origin iframe must start in `CrossOrigin`; SameOrigin construction throws when the parent bridge is not readable.
+
+#### 6. Later consumer hosts (no change in those repos this release)
+
+A Module Federation host that later embeds an iframe remote would:
+
+1. Keep the default bus + bridge for same-window remotes.
+2. Create a host local bus with dedupe for the iframe channel.
+3. After the iframe `load` event:
+   - Same-origin iframe: the child creates `createSameOriginTransport({ parentWindow: window.parent, token })`. The host keeps `createHostBridge`. SameOrigin does not take a `peerOrigin`.
+   - Cross-origin iframe: both sides create `createCrossOriginTransport` with the other window as `peer` and the exact other origin as `peerOrigin`.
+4. Wrap each iframe-side local bus with `createTransportBus`. The host may pass `resyncState` for host-owned keys. Switch the receiver first, then the sender.
+5. Pass the access token into the iframe through init data, not the URL. The child must install the matching local bus, transport, and `createTransportBus`.
+
+`provideRemotePlatformBus` stays same-window in `0.4.0`. Iframe wiring in consumer applications is a later change.
+
+### Public transport exports
+
+- Types: `TransportMode`, `WireEnvelopeKind`, `WireEnvelope`, `MessageTransport`
+- Schemas: `WireEnvelopeKindSchema`, `WireEnvelopeSchema`, `CrossOriginWirePayloadSchema`
+- Factories: `createSameOriginTransport`, `createCrossOriginTransport`, `createSwitchableTransport`, `createTransportBus`
+- `tokensEqual` is exported from `/core`
+
+`WireEnvelope`:
+
+```ts
+interface WireEnvelope {
+  readonly protocolVersion: typeof MFE_BRIDGE_PROTOCOL_VERSION;
+  readonly kind: 'publish' | 'ack' | 'response';
+  readonly message: MessageBase;
+}
+```
+
 ## Install
 
 pnpm add @lkovari/microfrontend-platform-communication zod
@@ -576,16 +1223,18 @@ Optional peer dependencies:
 
 ## Entry points
 
-- root package: contracts, schemas, core, Angular adapter
+- root package: contracts, schemas, core, transport
 - /contracts: only types
 - /schemas: Zod validation schemas
 - /core: createBus, createHostBridge, policy, registry, state sync, observability adapters
 - /angular: Angular providers and service
 - /react: React providers and hooks
 - /vue: Vue plugins and composables
+- /transport: SameOrigin / CrossOrigin transports, switchable transport, createTransportBus
 
 Note:
 React and Vue hooks are NOT exported from root, must import from /react or /vue.
+Transport factories are exported from the root package and from /transport.
 
 ## Quick usage
 
@@ -784,6 +1433,7 @@ Important rule: do **not** send sensitive data via the bus.
 **Never on the bus (any sensitivity):**
 
 - Access tokens, refresh tokens, API keys
+- CrossOrigin still carries the bridge access token in the `postMessage` wrapper `{ token, env }`, beside the bus message. That wrapper is not a bus payload. Keep the token out-of-band, never in a URL, and never in logs.
 - Full auth claims or permission matrices
 - PII (email, phone, government id, full address)
 - Secrets, credentials, session cookies
@@ -1038,6 +1688,7 @@ pnpm add @lkovari/microfrontend-platform-communication zod
 - `resolves concurrent requests independently by causationId` - verifies multi-flight request correlation.
 - `sendCommand returns a validation Nack when the command fails schema validation` - verifies command validation error path.
 - `sendCommand returns a dedupe Nack for a duplicate command messageId` - verifies command dedupe error path.
+- `failPendingRequests rejects an in-flight request and sendCommand wait` - verifies additive pending-request cancellation used by transport switches.
 
 ### `test/host-bridge.spec.ts`
 - `exposes window.__MFE_BRIDGE__ with versioned handshake` - verifies bridge registration and protocol metadata.
@@ -1097,11 +1748,86 @@ pnpm add @lkovari/microfrontend-platform-communication zod
 - `Vue createBusPlugin disposes the bus when the app unmounts` - verifies Vue plugin bus teardown.
 - `two subscribers on one bus can model remote targeting` - verifies targeting model across subscribers.
 
+### `test/transport/wire-schema.spec.ts`
+- `accepts a valid publish envelope` - verifies publish wire shape.
+- `accepts a valid ack envelope` - verifies ack wire shape.
+- `accepts a valid response envelope` - verifies response wire shape.
+- `rejects an envelope missing protocolVersion` - verifies required protocol version.
+- `rejects an envelope with an unknown kind` - verifies kind union.
+- `rejects an envelope whose messageId is not a UUID` - verifies message identity.
+- `rejects extra fields on the wire envelope` - verifies strict envelope schema.
+- `keeps message payload fields after parse` - verifies passthrough payload fields.
+- `returns true for identical tokens` - verifies `tokensEqual` match.
+- `returns false for tokens of different length` - verifies length mismatch.
+- `returns false for tokens of the same length but different value` - verifies value mismatch.
+- `returns false when the provided token is undefined` - verifies missing token.
+
+### `test/transport/same-origin-transport.spec.ts`
+- `T1: child send appears on the parent bus subscriber` - verifies SameOrigin send through the parent bridge.
+- `T2: parent publish reaches the child transport onReceive handler` - verifies SameOrigin receive through parent `observeAll`.
+- `throws when the parent bridge is missing` - verifies fail-closed missing bridge.
+- `throws when the parent bridge is invalid` - verifies fail-closed invalid bridge.
+- `does not treat a wrong token tryPublish as success` - verifies unauthorized parent publish is not swallowed.
+- `does not call the receive handler after dispose` - verifies SameOrigin teardown.
+- `throws a clear error when parentWindow is missing` - verifies missing parent window.
+
+### `test/transport/cross-origin-transport.spec.ts`
+- `T3: drops a message whose origin does not match peerOrigin` - verifies origin check.
+- `T4: drops a message whose source is not the peer` - verifies source check.
+- `T5: drops an invalid schema and still delivers the next valid message` - verifies schema drop without killing the listener.
+- `T6: drops a message with the wrong token` - verifies token check.
+- `throws when peerOrigin is *` - verifies wildcard origin is rejected.
+- `throws when peerOrigin is empty` - verifies empty origin is rejected.
+- `drops a message with an unknown protocolVersion` - verifies protocol version drop.
+- `passes the exact peerOrigin as the postMessage targetOrigin` - verifies exact target origin.
+- `does not deliver events after dispose` - verifies CrossOrigin teardown.
+- `does not write the token into console output` - verifies token is not logged.
+- `keeps the listener alive after send fails on a non-cloneable payload` - verifies send failure isolation.
+- `delivers a structured-clone copy whose content matches the sent payload` - verifies clone identity and content.
+- `records structured-clone behavior for an undefined object field` - verifies `undefined` own-property clone behavior.
+
+### `test/transport/switchable-transport.spec.ts`
+- `T7: flushes three sends FIFO onto the new transport after switchTo` - verifies outbox order.
+- `T8: switchTo the current mode is a no-op and does not dispose the active transport` - verifies same-mode no-op.
+- `T9: switching away from CrossOrigin removes the old listener` - verifies listener teardown on switch.
+- `keeps the same onReceive handler after switchTo` - verifies handler continuity.
+- `reports the current mode from the mode getter` - verifies mode reporting.
+- `dispose clears handlers and the active transport` - verifies switchable teardown.
+- `propagates a factory error, keeps the outbox, and does not stay paused` - verifies factory failure keeps the previous transport active.
+- `does not recreate a transport when dispose runs during switchTo` - verifies dispose during switch.
+- `keeps the unsent outbox tail when flush send fails` - verifies leftover outbox retention.
+- `does not resend the outbox head when a receive handler sends during flush` - verifies non-reentrant flush.
+- `honors a later switchTo issued while another switch is in flight` - verifies serialized switches.
+
+### `test/transport/transport-bus.spec.ts`
+- `delivers a child local publish to the host bus subscriber` - verifies child-to-host forwarding.
+- `delivers a host publish to the child subscriber` - verifies host-to-child forwarding.
+- `T10: delivers the same messageId once when child dedupe is enabled` - verifies remote dedupe.
+- `T11: does not send a remotely received message back on the transport` - verifies echo suppression.
+- `T12: resolves request and sendCommand across the transport` - verifies request/ack over transport.
+- `T13: rejects a pending request during switchTo with a retriable delivery error` - verifies switch-time pending reject and retry.
+- `does not deliver a remote message rejected by host policy` - verifies receiving-bus policy.
+- `does not deliver a remote message rejected by the host registry` - verifies receiving-bus registry.
+- `rejects a restricted remote message with the default sensitivity policy` - verifies sensitivity on the receiver.
+- `stops observer and transport handlers after dispose` - verifies transport bus teardown.
+- `does not fail pending requests when switchTo stays on the same mode` - verifies same-mode switch keeps waiters.
+- `republishes requested state snapshots after switchTo` - verifies state resync.
+- `restores the original switchTo after transport bus dispose` - verifies switch wrapper restore.
+- `documents that transport bus requires dedupe to collapse a repeated remote messageId` - verifies required dedupe wiring.
+- `forwards a reused messageId after a deduped remote echo and the dedupe window` - verifies a deduped remote id is not retained after the window.
+- `does not echo a duplicate remote messageId under microtask dispatch` - verifies echo suppression survives a duplicate remote delivery before microtask flush.
+
+### `test/transport/cross-origin.integration.spec.ts`
+- `I1: CrossOrigin publish round-trips between host and child transport buses` - verifies two-peer CrossOrigin round-trip.
+- `SameOrigin parent-child round-trip uses the parent bridge` - verifies SameOrigin integration path.
+- `does not register a message listener when TransportMode is unset` - verifies default path creates no transport listener.
+
 ## Tech Information
 
 | Technology | Role | Website |
 | --- | --- | --- |
 | WHATWG DOM Standard | Runtime bus backbone — `EventTarget`, `CustomEvent`, `Event` for in-process pub/sub messaging | [dom.spec.whatwg.org](https://dom.spec.whatwg.org/) |
+| W3C Web Messaging | CrossOrigin transport — `window.postMessage` and structured clone across browsing contexts | [w3.org/TR/webmessaging](https://www.w3.org/TR/webmessaging/) |
 | TypeScript | Primary language, ES2022 target; `strict` plus `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `verbatimModuleSyntax`, `isolatedModules`, `forceConsistentCasingInFileNames` | [typescriptlang.org](https://www.typescriptlang.org/) |
 | Zod | Runtime schema validation on the bus boundary | [zod.dev](https://zod.dev/) |
 | tsup | Library bundler (ESM + CJS, dts, tree-shake) | [tsup.egoist.dev](https://tsup.egoist.dev/) |
@@ -1124,18 +1850,17 @@ pnpm add @lkovari/microfrontend-platform-communication zod
 
 ## Future improvements
 
-Planned, not yet implemented. These are forward-looking ideas; the public API and behavior described elsewhere in this document are the source of truth for the current release.
+Item 1 shipped in `0.4.0`. Remaining items are forward-looking; the public API and behavior described elsewhere in this document are the source of truth for the current release.
 
-### 1. Switchable messaging transport (runtime configuration)
+### 1. Switchable messaging transport (runtime configuration) — implemented in 0.4.0
 
-Today the bus is built on the **WHATWG DOM** primitives (`EventTarget` + `CustomEvent`), which require all participants to share the same JavaScript realm (same page, same thread) — see the [Web Messaging Standards appendix](#appendix-web-messaging-standards--whatwg-dom-vs-w3c-web-messaging). This is optimal for Module Federation remotes loaded into one page, but it cannot cross browsing contexts.
+Implemented. See [Multi-origin transport](#multi-origin-transport).
 
-The goal is to make the messaging technology a **runtime configuration option** so the same contracts and bus API can run across context boundaries:
+- **Default:** WHATWG `EventTarget` / `CustomEvent` when `TransportMode` is unset.
+- **SameOrigin:** parent bridge `tryPublish` + `observeAll` for same-origin iframes.
+- **CrossOrigin:** `window.postMessage` with exact `peerOrigin`, structured clone, and fail-closed receive checks.
 
-- **Default (current):** WHATWG `EventTarget` / `CustomEvent` — zero-copy, synchronous/microtask delivery within one realm.
-- **Cross-context:** **W3C Web Messaging** (`postMessage`, `MessageChannel` / `MessagePort`, `BroadcastChannel`) for remotes that live in a **separate browsing context** — iframes, popups, Web/Service Workers, or other tabs on the same origin.
-
-The transport would be selected per bus instance (e.g. a `transport` option on `createBus()` / `createHostBridge()`), behind a small transport abstraction so `publish` / `subscribe` / `request` / `sendCommand` stay identical regardless of the underlying mechanism. The entire library — contracts, validation, dedupe, TTL, correlation, request/response — is intended to be transport-agnostic, with structured-clone constraints (no functions/class instances, async-only delivery) documented for the cross-context modes.
+`publish` / `subscribe` / `request` / `sendCommand` stay the same. `MessageChannel`, `BroadcastChannel`, and worker transports remain out of scope.
 
 ### 2. Extract contracts and schemas into a dedicated library
 
@@ -1149,7 +1874,7 @@ The runtime package would then depend on this contracts library, preserving the 
 
 ## Appendix: Web Messaging Standards — WHATWG DOM vs W3C Web Messaging
 
-Two web platform standards provide browser-native messaging primitives relevant to microfrontend communication. This project uses one of them; this section explains both, when each is practical, and why the choice was made.
+Two web platform standards provide browser-native messaging primitives relevant to microfrontend communication. This project uses both: WHATWG DOM for the default and SameOrigin paths, and W3C `postMessage` for CrossOrigin transport. This section explains both and when each is practical.
 
 ### WHATWG DOM Standard — `EventTarget` + `CustomEvent`
 
@@ -1216,9 +1941,9 @@ This is the messaging foundation of the library. The bus in `src/core/bus.ts` cr
 - You need to pass non-cloneable values (functions, class instances, `EventTarget` references)
 - You need synchronous delivery (all `postMessage` variants are asynchronous)
 
-**Why NOT used in this project:**
+**Usage in this project:**
 
-This library is designed for Module Federation microfrontends where all remotes are loaded into the **same page runtime** — they share one `window` and one JavaScript realm. Using `postMessage` or `MessageChannel` would introduce unnecessary structured clone serialization on every message, lose TypeScript type fidelity across the boundary, and add complexity (origin checks, port management) with no architectural benefit. No source file in this project references `postMessage`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, or `MessageEvent`.
+The default path and the explicit SameOrigin transport still use WHATWG `EventTarget` / `CustomEvent` and pass object references. CrossOrigin transport uses W3C `window.postMessage` so a host and a remote in different browsing contexts can exchange the same bus messages. The browser structured-clones `{ token, env }`; the library does not add a JSON codec. `MessageChannel`, `MessagePort`, and `BroadcastChannel` are not used. Receive checks are origin, source, Zod, token, and `protocolVersion`. See [Multi-origin transport](#multi-origin-transport).
 
 ### Comparison summary
 
@@ -1230,7 +1955,7 @@ This library is designed for Module Federation microfrontends where all remotes 
 | Type safety | `CustomEvent<T>.detail` preserves typed objects | Loses type information through structured clone |
 | Complexity | Minimal — browser-native, no setup | Origin checks, port management, channel lifecycle |
 | iframe support | No — cannot cross browsing contexts | Yes — designed for cross-context communication |
-| Used in this project | Yes — entire bus runtime | No — not needed for same-realm Module Federation |
+| Used in this project | Yes — default bus runtime and SameOrigin transport | Yes — CrossOrigin transport (`postMessage` only) |
 
 ## License
 

@@ -1,6 +1,6 @@
 {
   "name": "@lkovari/microfrontend-platform-communication",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Framework-agnostic host-mediated messaging library for native-federated microfrontends (Angular, React, Vue).",
   "license": "MIT",
   "author": "Laszlo Kovary",
@@ -49,6 +49,11 @@
       "types": "./dist/vue/index.d.ts",
       "import": "./dist/vue/index.mjs",
       "require": "./dist/vue/index.cjs"
+    },
+    "./transport": {
+      "types": "./dist/transport/index.d.ts",
+      "import": "./dist/transport/index.js",
+      "require": "./dist/transport/index.cjs"
     }
   },
   "scripts": {

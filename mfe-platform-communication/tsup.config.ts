@@ -10,6 +10,7 @@ export default defineConfig({
     'angular/index': 'src/angular/index.ts',
     'react/index': 'src/react/index.ts',
     'vue/index': 'src/vue/index.ts',
+    'transport/index': 'src/transport/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

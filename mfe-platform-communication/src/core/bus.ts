@@ -94,6 +94,7 @@ export interface Bus extends BusPublisher, BusSubscriber {
   readonly appId: string;
   observeAll(handler: (message: MessageBase) => void): Unsubscribe;
   registerBeforeDeliver(handler: (message: MessageBase) => void): Unsubscribe;
+  failPendingRequests(error: Error): void;
   dispose(): void;
 }
 
@@ -442,6 +443,10 @@ export function createBus(options: CreateBusOptions): Bus {
           beforeDeliverHooks.splice(idx, 1);
         }
       };
+    },
+
+    failPendingRequests(error: Error): void {
+      rr.failAll(error);
     },
 
     dispose(): void {

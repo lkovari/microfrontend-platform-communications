@@ -1681,4 +1681,52 @@ describe('createBus kind-aware behavior', () => {
     });
     bus.dispose();
   });
+
+  it('failPendingRequests rejects an in-flight request and sendCommand wait', async () => {
+    const bus = createBus({
+      appId: 'host',
+      dispatch: 'sync',
+      validators: {
+        'q:demo': OrdersFiltersEventSchema,
+        'orders:refresh': CommandMessageSchema,
+      },
+    });
+    const req: EventMessage<{ filter: string }> = {
+      messageName: 'q:demo',
+      messageVersion: 1,
+      messageId: crypto.randomUUID(),
+      correlationId: crypto.randomUUID(),
+      source: 'a',
+      occurredAtUtc: isoNow(),
+      kind: 'event',
+      eventKind: 'q.demo',
+      sensitivity: 'public',
+      payload: { filter: 'ask' },
+    };
+    const command: CommandMessage<{ force: boolean }> = {
+      messageName: 'orders:refresh',
+      messageVersion: 1,
+      messageId: crypto.randomUUID(),
+      correlationId: crypto.randomUUID(),
+      source: 'host',
+      occurredAtUtc: isoNow(),
+      kind: 'command',
+      commandName: 'orders.refresh',
+      sensitivity: 'internal',
+      payload: { force: true },
+      ackTimeoutMs: 1000,
+    };
+    const requestPromise = bus.request(req, 1000);
+    const commandPromise = bus.sendCommand(command);
+    bus.failPendingRequests(new BusValidationError('transport switched; retry the request', 'delivery'));
+    await expect(requestPromise).rejects.toMatchObject({
+      name: 'BusValidationError',
+      code: 'delivery',
+    });
+    await expect(commandPromise).resolves.toMatchObject({
+      accepted: false,
+      errorCode: 'delivery',
+    });
+    bus.dispose();
+  });
 });

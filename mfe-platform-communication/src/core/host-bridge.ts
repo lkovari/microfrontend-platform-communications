@@ -50,7 +50,7 @@ export function generateAccessToken(): string {
   return out;
 }
 
-function tokensEqual(expected: string, provided: string | undefined): boolean {
+export function tokensEqual(expected: string, provided: string | undefined): boolean {
   if (typeof provided !== 'string') {
     return false;
   }

@@ -1,0 +1,266 @@
+MULTI-ORIGIN TRANSPORT – IMPLEMENTÁCIÓS PROMPT
+==============================================
+
+Ezt a dokumentumot a `@lkovari/microfrontend-platform-communication` library
+(src/ mappa) bővítésére készült feladatleírásként használd. Egy kódolási
+asszisztensnek vagy fejlesztőnek szól, aki a meglévő kódbázisban dolgozik.
+
+
+1. CÉL
+------
+
+A library jelenleg csak egyetlen JavaScript-futtatókörnyezeten belül
+működik: a bus egy memóriabeli `EventTarget`, a host bridge pedig a
+`window.__MFE_BRIDGE__` globális objektumon keresztül kapcsolódik. Ezért
+iframe-ben lévő microfrontendhez nem lehet üzenetet küldeni.
+
+Új réteget kell bevezetni, amely a küldési mechanizmust absztrahálja
+(adapter pattern), és futás közben átkapcsolható egy két elemű union
+típus alapján:
+
+    type TransportMode = 'SameOrigin' | 'CrossOrigin';
+
+- SameOrigin: a gyermek és a szülő ugyanazon origin alatt fut, a
+  küldés közvetlenül a szülő bridge-én keresztül történik.
+- CrossOrigin: különböző origin, a küldés `window.postMessage`-en
+  keresztül, szigorú validációval történik.
+
+A meglévő API (publish, attemptPublish, sendCommand, request, subscribe,
+observeAll) változatlanul működjön, a transport kiválasztása legyen
+átlátszó a hívók számára.
+
+
+2. KIINDULÁSI ÁLLAPOT (ELLENŐRZÖTT TÉNYEK)
+-------------------------------------------
+
+Ezeket a forráskód vizsgálatával állapítottuk meg. Implementálás előtt
+ellenőrizd újra, ha a kód azóta változott.
+
+- src/core/bus.ts
+  - `createBus(options)` `new EventTarget()`-et használ, a kézbesítés
+    `CustomEvent`-ként történik (`deliver` függvény). Nincs szerializálás.
+  - A `Bus` interfész a `BusPublisher` és `BusSubscriber` interfészeket
+    bővíti: publish, attemptPublish, sendCommand, request, subscribe,
+    observeAll, registerBeforeDeliver, dispose.
+  - `attemptPublish` `PublishOutcome`-ot ad vissza: delivered | dedupe |
+    rejected.
+- src/core/host-bridge.ts
+  - `MfeBridgeHandle`: protocolVersion, appId, remotes, getBus(token),
+    tryPublish(message, token), dispose, opcionálisan getSnapshot.
+  - `createHostBridge` a `window.__MFE_BRIDGE__`-be ír, `onConflict`
+    szerint kezeli az ütközést.
+  - `tokensEqual` konstans idejű összehasonlítás, de NINCS exportálva.
+- src/angular/provide-remote-platform-bus.ts
+  - Csak `window.__MFE_BRIDGE__`-ből olvas. iframe-ben `window` a
+    gyermek ablaké, ezért itt hibát dob.
+- Más releváns modulok: core/dedupe.ts, core/request-response.ts,
+  core/state-sync.ts, core/registry.ts, core/policy.ts,
+  core/observability.ts, contracts/*.ts, schemas/*.ts.
+- Nincs postMessage, MessageChannel, BroadcastChannel vagy iframe
+  hivatkozás a src/ alatt.
+
+
+3. KÖVETELMÉNYEK
+----------------
+
+3.1 Típusok
+  - `TransportMode = 'SameOrigin' | 'CrossOrigin'` (exportálva).
+  - `WireEnvelope`: { kind: 'publish' | 'ack' | 'response'; message: MessageBase }.
+    A message a küldés előtt zod-validált, JSON-kompatibilis legyen.
+  - `MessageTransport` interfész: mode, send(envelope), onReceive(handler)
+    -> Unsubscribe, dispose().
+
+3.2 SameOriginTransport
+  - Küldés: a szülő `window.__MFE_BRIDGE__.tryPublish(message, token)`-jét
+    hívja. Nincs szerializálás.
+  - Fogadás: a szülő busának `observeAll`-ját használja, hogy a szülő
+    oldali események eljussanak a gyermekhez.
+  - Hiba: ha nincs érvényes bridge (`isValidMfeBridgeHandle` false),
+    dobjon egyértelmű hibát, ne állítsa be csendben a módot.
+
+3.3 CrossOriginTransport
+  - Konstruktor: peer: Window, peerOrigin: string, token: string.
+  - Küldés: `peer.postMessage({ token, env }, peerOrigin)`.
+    TILOS a '*' targetOrigin.
+  - Fogadás: `window.addEventListener('message', …)`, ahol:
+      * e.origin === peerOrigin ellenőrzés,
+      * e.source === peer ellenőrzés,
+      * zod séma validáció (WireEnvelope + token mező),
+      * token konstans idejű összehasonlítása.
+    Érvénytelen üzenet: eldobás, csendben vagy warning/observability-n
+    keresztül (nem kivétel, ami leállítja a listenert).
+  - dispose(): removeEventListener, handlerek törlése.
+
+3.4 SwitchableTransport
+  - Két factory: Record<TransportMode, () => MessageTransport>.
+  - switchTo(mode): ha azonos a mód, no-op. Különben:
+      1. paused = true (az új küldések outboxba kerülnek),
+      2. régi transport dispose(),
+      3. új transport létrehozása a factory-val,
+      4. paused = false, outbox kiürítése az új transporton.
+  - A fogadó handlerek a SwitchableTransport szintjén vannak, így váltás
+    után is ugyanaz a lánc fogad.
+  - A mód lekérdezhető (mode getter).
+
+3.5 Bus dekorátor (createTransportBus)
+  - Bemenet: helyi Bus és SwitchableTransport. Kimenet: Bus.
+  - Kimenő: `local.observeAll` hook, minden kézbesített üzenetet
+    továbbít a transportnak, KIVÉVE a távolról érkezett üzeneteket.
+  - Bejövő: transport.onReceive -> local.attemptPublish(markRemote(msg)).
+  - Visszhang elleni védelem: a távolról érkezett üzenet jelölése (pl.
+    belső Symbol vagy WeakSet), és az observeAll ezt kihagyja.
+  - A dekorátor NE módosítsa a core/ mappa kódját, ha lehet.
+
+3.6 Kapcsoló megvalósítása
+  - Explicit: switchTo(mode) hívással. Automatikus detektálás (pl.
+    window.parent.location próba) NEM javasolt, mert cross-origin esetén
+    kivételt dob.
+  - Opcionálisan a createHostBridge-be vagy a provide-* függvényekbe
+    került konfiguráció, de a belső API-nak elég legyen a switchTo.
+
+
+4. NEHÉZ RÉSZEK ÉS SZABÁLYOK
+----------------------------
+
+4.1 Folyamatban lévő üzenetek váltáskor
+  - A régi transport által már elküldött üzenetek későbbi érkezhetnek az
+    új transportról. A fogadó oldalnak a messageId alapján deduplikálnia
+    kell. A core/dedupe.ts már ad gate-et; ellenőrizd, hogy a remote
+    oldalon is bekapcsolható és kikapcsolható-e.
+
+4.2 Request / response / sendCommand
+  - A válasz és az ack is WireEnvelope (kind: 'ack' | 'response').
+  - Ellenőrizd a core/request-response.ts működését: a waitForResponse
+    helyi kézbesítésből kapja-e a választ. Ha igen, a távoli választ
+    vissza kell csatolni a helyi koordinátorba.
+  - Váltás előtt kiküldött, válasz nélküli kérések: retriable hibával
+    (pl. BusValidationError vagy új hibakód) utasítsd el, a hívó
+    újraküldhessen.
+
+4.3 Állapot-szinkron (stateSync)
+  - Váltás után a getSnapshot értéke frissüljön. Ha a core/state-sync.ts
+    gyorsítótárat tart, a váltáskor újra kell szinkronizálni.
+
+4.4 Visszhang és végtelen ciklus
+  - Minden távolról érkező üzenetet jelölni kell, hogy ne továbbítódjon
+    vissza. Teszteld: publish -> remote -> local, nincs visszaküldés.
+
+4.5 Sorrend
+  - A switchTo alatt az outbox FIFO sorrendet tartson.
+
+
+5. BIZTONSÁG (CROSSORIGIN)
+--------------------------
+
+- Pontos targetOrigin, soha '*'.
+- e.origin és e.source ellenőrzése minden bejövő üzenetnél.
+- Séma-validáció mindkét irányban (zod).
+- Access token minden üzenetben, konstans idejű összehasonlítással.
+  A tokensEqual függvényt exportáld és használd újra.
+- A token átadása out-of-band: a host inicializálásakor vagy az iframe
+  konfigurációjában, NEM URL paraméterben.
+- Nem szabad érzékeny adatot (pl. token) logolni az observability
+  adapterekbe.
+- Hibás origin vagy hibás séma esetén ne dobjon kivételt a listener,
+  csak eldobja az üzenetet.
+
+
+6. NEM CÉL (SCOPE)
+------------------
+
+- Nem kell új UI vagy keretrendszer-specifikus adapter (React/Vue/Angular)
+  módosítása, kivéve ahol a provide-* függvények a BUS_TOKEN-t adják.
+- Nem kell automatikus iframe-felfedezés.
+- Nem kell több mint két transport mód (a union marad SameOrigin |
+  CrossOrigin). Bővítés csak később, a union kiterjesztésével.
+- Nem kell SharedWorker vagy BroadcastChannel támogatás.
+
+
+7. FÁJLOK (JAVASOLT)
+--------------------
+
+  src/transport/transport.ts              – TransportMode, WireEnvelope,
+                                            MessageTransport interfész
+  src/transport/same-origin-transport.ts  – SameOriginTransport
+  src/transport/cross-origin-transport.ts – CrossOriginTransport
+  src/transport/switchable-transport.ts   – SwitchableTransport
+  src/transport/transport-bus.ts          – createTransportBus dekorátor
+  src/transport/wire-schema.ts            – zod séma a WireEnvelope-hoz
+  src/transport/index.ts                  – publikus exportok
+  test/transport/*.spec.ts                – egységtesztek (lásd 8.)
+
+A src/index.ts és a package exports bejegyzését kiegészíteni kell az új
+belépési ponttal (pl. "./transport"), a meglévő exportokat nem törölni.
+
+
+8. TESZTEK (ELFOGADÁSI KRITÉRIUMOK)
+------------------------------------
+
+Unit tesztek (Vitest/Jest a projekt szerint):
+
+  T1  SameOrigin: publish a gyermekről a szülő busán megjelenik.
+  T2  SameOrigin: szülő publish a gyermek subscriberéhez eljut.
+  T3  CrossOrigin: rossz origin üzenete eldobódik.
+  T4  CrossOrigin: rossz source üzenete eldobódik.
+  T5  CrossOrigin: érvénytelen séma eldobódik, a listener életben marad.
+  T6  CrossOrigin: rossz token eldobódik.
+  T7  switchTo: outbox FIFO sorrendben kerül ki.
+  T8  switchTo: ugyanaz a mód -> no-op.
+  T9  switchTo: régi transport dispose-olva, nincs szivárgás (listener
+      eltávolítva).
+  T10 Dedupe: ugyanaz a messageId kétszer -> egyszer kézbesítve.
+  T11 Visszhang: távoli üzenet nem megy vissza a transportra.
+  T12 Request/response: a válasz áthalad a transporton és feloldja a
+      Promise-t.
+  T13 Váltás közbeni függő kérés: retriable hibával elutasítódik.
+
+Integrációs teszt (jsdom vagy böngésző):
+
+  I1  Két jsdom window vagy valódi iframe, CrossOrigin módban
+      publish-round-trip.
+
+Elfogadás:
+  - npm test zöld.
+  - npm run build (tsc / a projekt build parancsa) hiba nélkül fut.
+  - A meglévő tesztek nem törnek.
+  - A core/ mappa publikus API-ja nem változik törésszerűen.
+
+
+9. IMPLEMENTÁCIÓS SORREND
+--------------------------
+
+  1. transport.ts és wire-schema.ts (típusok, zod séma).
+  2. same-origin-transport.ts + T1, T2.
+  3. cross-origin-transport.ts + T3–T6.
+  4. switchable-transport.ts + T7–T9.
+  5. transport-bus.ts + T10–T12.
+  6. Függő kérések kezelése (T13).
+  7. Integrációs teszt I1.
+  8. Exportok és dokumentáció (rövid README szakasz a transport módokról).
+
+
+10. NYITOTT KÉRDÉSEK (DÖNTÉST IGÉNYEL)
+-------------------------------------
+
+  Q1  Az access token honnan jön és ki generálja? (A createHostBridge
+      accessToken opciója már létezik, de a cross-origin átadás módját
+      el kell dönteni.)
+  Q2  Ha a két oldal különböző library verziót használ, a WireEnvelope
+      verziózása hogyan történjen? (Javaslat: protocolVersion mező,
+      mint az MfeBridgeHandle-ben.)
+  Q3  Kell-e időtúllépés a CrossOrigin üzenetekre, vagy elég a request
+      timeout?
+  Q4  A távolról érkező üzenetek be legyenek-e futtatva a helyi
+      registry/policy szűrőin? (Javaslat: igen, ugyanazok a szabályok.)
+
+
+11. A PROMPT HASZNÁLATA
+-----------------------
+
+Ha ezt a dokumentumot egy AI kódolási asszisztensnek adod:
+
+  "Olvasd el a multi-origin-transport-hu.txt fájlt. Implementáld a
+  7. pontban felsorolt fájlokat a 9. pont sorrendjében. Minden lépés
+  után futtasd a teszteket. Ha a 10. pont nyitott kérdéseihez döntés
+  kell, kérdezz meg először. Ne módosítsd a core/ mappa meglévő
+  publikus API-ját."

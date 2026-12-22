@@ -37,4 +37,5 @@ export {
   generateAccessToken,
   isValidMfeBridgeHandle,
   MFE_BRIDGE_PROTOCOL_VERSION,
+  tokensEqual,
 } from './host-bridge.js';
