@@ -762,6 +762,30 @@ flowchart TD
 
 Invalid origin, source, schema, token, or protocol version never throws out of the listener. The next valid message is still delivered.
 
+### Why CrossOrigin uses `postMessage` and not `MessageChannel`
+
+For the current `0.4.0` topology, `MessageChannel` is not required. It is justified in a few specific cases, mainly isolation and workers.
+
+The current CrossOrigin path is host ↔ iframe window. For that, `window.postMessage({ token, env }, peerOrigin)` is enough: there is an exact origin, `event.origin` and `event.source` checks, and the browser structured-clones the payload. `MessageChannel` would use the same structured clone, so it is not faster by itself and does not preserve types better.
+
+**When it would be justified**
+
+- The token and the bus message should not travel on the global `window` `message` event. Today any `message` listener on the same window can see the `{ token, env }` packet. `MessagePort` is a dedicated two-ended channel: after the handshake, later traffic does not appear on the global `message` event.
+- Worker or multiple independent channels. With a worker, `MessagePort` is the natural API. If the same two windows needed several isolated buses, ports give that more cleanly than a shared `window` listener.
+- Multiple remotes, each with its own channel. If many iframes appear later and each has its own transferred port, there is less global `message` noise.
+
+**When it is not justified**
+
+- One host and one iframe, with the current checks.
+- Same-page Module Federation: `EventTarget` is the correct default.
+- Same-origin iframe where the parent bridge is readable: the SameOrigin transport copies nothing.
+
+Important constraint: in the cross-origin case, `MessageChannel` does not replace `postMessage`. The `MessagePort` still has to be transferred to the other origin with `postMessage` first. After that, bus traffic can move onto the port.
+
+In summary: for the `0.4.0` iframe bus, `postMessage` is correct and sufficient. `MessageChannel` becomes justified if the token and later messages should leave the global `window` `message` event, or if a worker / multiple dedicated channels must be handled.
+
+`MessageChannel` / `MessagePort` transport is **not implemented in `0.4.0`**. It is listed as a future improvement.
+
 ### Package layer with transport
 
 ```mermaid
@@ -1541,6 +1565,20 @@ Demo messages: `person:updated`, `orders:filters-changed`. See [examples/README.
 
 Publishing targets only the library in [`mfe-platform-communication/`](mfe-platform-communication/) as **`@lkovari/microfrontend-platform-communication`** on the [public npm registry](https://www.npmjs.com/package/@lkovari/microfrontend-platform-communication). The repository root and `examples/` are private and are not published.
 
+### Install pnpm
+
+If `pnpm` is missing or an old standalone install cannot self-update:
+
+```bash
+curl -fsSL https://get.pnpm.io/install.sh | sh -
+```
+
+Then open a new terminal and check:
+
+```bash
+pnpm --version
+```
+
 ### Build
 
 From the package directory:
@@ -1872,6 +1910,12 @@ The message contracts (`src/contracts`), Zod schemas (`src/schemas`), and shared
 
 The runtime package would then depend on this contracts library, preserving the current public exports for backward compatibility.
 
+### 3. MessageChannel / MessagePort transport — future improvement
+
+Not implemented in `0.4.0`. CrossOrigin currently uses `window.postMessage({ token, env }, peerOrigin)`.
+
+`MessageChannel` is not required for the current host ↔ iframe topology. It becomes justified when the token and later bus messages should leave the global `window` `message` event, or when a worker / multiple dedicated channels must be handled. In the cross-origin case the `MessagePort` still has to be transferred with `postMessage` first. See [Why CrossOrigin uses `postMessage` and not `MessageChannel`](#why-crossorigin-uses-postmessage-and-not-messagechannel).
+
 ## Appendix: Web Messaging Standards — WHATWG DOM vs W3C Web Messaging
 
 Two web platform standards provide browser-native messaging primitives relevant to microfrontend communication. This project uses both: WHATWG DOM for the default and SameOrigin paths, and W3C `postMessage` for CrossOrigin transport. This section explains both and when each is practical.
@@ -1943,7 +1987,7 @@ This is the messaging foundation of the library. The bus in `src/core/bus.ts` cr
 
 **Usage in this project:**
 
-The default path and the explicit SameOrigin transport still use WHATWG `EventTarget` / `CustomEvent` and pass object references. CrossOrigin transport uses W3C `window.postMessage` so a host and a remote in different browsing contexts can exchange the same bus messages. The browser structured-clones `{ token, env }`; the library does not add a JSON codec. `MessageChannel`, `MessagePort`, and `BroadcastChannel` are not used. Receive checks are origin, source, Zod, token, and `protocolVersion`. See [Multi-origin transport](#multi-origin-transport).
+The default path and the explicit SameOrigin transport still use WHATWG `EventTarget` / `CustomEvent` and pass object references. CrossOrigin transport uses W3C `window.postMessage` so a host and a remote in different browsing contexts can exchange the same bus messages. The browser structured-clones `{ token, env }`; the library does not add a JSON codec. `MessageChannel`, `MessagePort`, and `BroadcastChannel` are not used. Receive checks are origin, source, Zod, token, and `protocolVersion`. See [Multi-origin transport](#multi-origin-transport) and [Why CrossOrigin uses `postMessage` and not `MessageChannel`](#why-crossorigin-uses-postmessage-and-not-messagechannel).
 
 ### Comparison summary
 

@@ -657,6 +657,32 @@ Hooks: `onPublish`, `onDeliver`, `onError`, `onRequestTimeout`.
 
 ---
 
+## MessageChannel — future improvement
+
+The examples workspace uses the same-window Module Federation path. `MessageChannel` is not required for the current `0.4.0` topology. It is justified in a few specific cases, mainly isolation and workers.
+
+The current CrossOrigin path is host ↔ iframe window. For that, `window.postMessage({ token, env }, peerOrigin)` is enough: there is an exact origin, `event.origin` and `event.source` checks, and the browser structured-clones the payload. `MessageChannel` would use the same structured clone, so it is not faster by itself and does not preserve types better.
+
+**When it would be justified**
+
+- The token and the bus message should not travel on the global `window` `message` event. Today any `message` listener on the same window can see the `{ token, env }` packet. `MessagePort` is a dedicated two-ended channel: after the handshake, later traffic does not appear on the global `message` event.
+- Worker or multiple independent channels. With a worker, `MessagePort` is the natural API. If the same two windows needed several isolated buses, ports give that more cleanly than a shared `window` listener.
+- Multiple remotes, each with its own channel. If many iframes appear later and each has its own transferred port, there is less global `message` noise.
+
+**When it is not justified**
+
+- One host and one iframe, with the current checks.
+- Same-page Module Federation: `EventTarget` is the correct default.
+- Same-origin iframe where the parent bridge is readable: the SameOrigin transport copies nothing.
+
+Important constraint: in the cross-origin case, `MessageChannel` does not replace `postMessage`. The `MessagePort` still has to be transferred to the other origin with `postMessage` first. After that, bus traffic can move onto the port.
+
+In summary: for the `0.4.0` iframe bus, `postMessage` is correct and sufficient. `MessageChannel` becomes justified if the token and later messages should leave the global `window` `message` event, or if a worker / multiple dedicated channels must be handled.
+
+`MessageChannel` / `MessagePort` transport is **not implemented in `0.4.0`**. It is a future improvement. See the package README section [Why CrossOrigin uses `postMessage` and not `MessageChannel`](../mfe-platform-communication/README.md#why-crossorigin-uses-postmessage-and-not-messagechannel).
+
+---
+
 ## Related docs
 
 - [../README.md](../README.md) — topology, message kinds, security, tech implementation
